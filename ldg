@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import argparse
 import csv
 import os
 import subprocess
@@ -7,7 +8,9 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-LDG_ROOT = Path.home() / "personal_ledger"
+from tui import home
+
+LDG_ROOT = Path(os.environ.get("LDG_HOME", Path.home() / "personal_ledger"))
 PROJECTS_DIR = LDG_ROOT / "projects"
 SESSIONS_DIR = LDG_ROOT / "sessions"
 STATE_FILE = Path.home() / ".ldg_state"
@@ -124,7 +127,7 @@ def open_note(project: str, title: str):
     print("ERROR: note not found")
 
 
-def todo_add(project: str, content: str, due=None):
+def todo_add(content: str, due=None, project=None):
     todo = TODO_FILE
 
     with open(todo, newline="") as f:
@@ -133,7 +136,7 @@ def todo_add(project: str, content: str, due=None):
 
     id = max(ids, default=0) + 1
 
-    with open(todo) as f:
+    with open(todo, "a", newline="") as f:
         writter = csv.writer(f)
         writter.writerow(
             [id, project, content, due, "open", datetime.now().strftime("%Y-%m-%d")]
@@ -145,7 +148,7 @@ def todo_add(project: str, content: str, due=None):
 def todo_complete(id: int):
     todo = TODO_FILE
     rows = []
-
+    found = False
     with open(todo, newline="") as f:
         reader = csv.DictReader(f)
 
@@ -155,8 +158,9 @@ def todo_complete(id: int):
         fieldnames = list(reader.fieldnames)
 
         for row in reader:
-            if row["id"] == id and row["status"] == "open":
+            if row["id"] == str(id) and row["status"] == "open":
                 row["status"] = "done"
+                found = True
             rows.append(row)
 
     with open(todo, "w", newline="") as f:
@@ -164,50 +168,46 @@ def todo_complete(id: int):
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"You have completed {id}th item")
+    if found:
+        print(f"You have completed item {id}")
+    else:
+        print(f"Item {id} not found or already done")
 
 
 def todo_list(open_only=True, project=None):
     with open(TODO_FILE) as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if (not project != None or row["project"] == project) and (
+            if (project is None or row["project"] == project) and (
                 not open_only or row["status"] == "open"
             ):
-                print(f"{row['content']}, due: {row['due']}")
+                print(
+                    f"ID: {row['id']}, content: {row['content']}, project: {row['project']}, due: {row['due']}, status: {row['status']}"
+                )
 
 
-def todo_handle(args):
-    opt = args[0]
-    open_only = True
-    due_date = None
-    project_name = None
-    for arg_idx in range(len(args)):
-        if args[arg_idx] == "-d":
-            due_date = args[arg_idx + 1]
+def todo_handle(args_list):
+    parser = argparse.ArgumentParser(description="Manage to-dos")
+    parser.add_argument("--add", metavar="CONTENT", help="Add a new item")
+    parser.add_argument("--done", type=int, help="Mark item as done by ID")
+    parser.add_argument("--ls", action="store_true", help="List items")
 
-        if args[arg_idx] == "-p":
-            project_name = args[arg_idx + 1]
+    parser.add_argument("-d", "--due", help="Due date")
+    parser.add_argument("-p", "--project", help="Project name")
+    parser.add_argument(
+        "-a", "--all", action="store_true", help="Show all items (including closed)"
+    )
+    args = parser.parse_args(args_list)
 
-        if args[arg_idx] == "-a":
-            open_only = False
+    if args.add:
+        # Args are now attributes: args.add, args.due, args.project
+        todo_add(args.add, args.due, args.project)
 
-    if opt == "--add":
-        project_name = args[1]
-        content = args[2]
-        due_date = None
+    elif args.done is not None:
+        todo_complete(args.done)
 
-        todo_add(project_name, content, due_date)
-    elif opt == "--done":
-        try:
-            id = int(args[1])
-        except TypeError:
-            print("ERROR: ID must be integer")
-            return
-
-        todo_complete(id)
-    elif opt == "--ls":
-        todo_list(open_only, project_name)
+    elif args.ls:
+        todo_list(open_only=not args.all, project=args.project)
 
 
 def start_session(project: str):
@@ -300,6 +300,9 @@ def main():
 
         elif cmd == "todo":
             todo_handle(sys.argv[2:])
+
+        elif cmd == "home":
+            home(STATE_FILE, TODO_FILE, SESSIONS_DIR)
         else:
             print("Unknown command")
 
