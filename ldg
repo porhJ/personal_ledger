@@ -3,11 +3,12 @@
 import argparse
 import csv
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from re import L
 from typing import Optional
 
 from tui import home
@@ -152,7 +153,20 @@ def log_note(project: str, title: str):
         writer.writerow([now(), "note", f"notes/{note_path.name}", title, "manual"])
 
     print(f"Created note: {note_path}")
-    subprocess.run([EDITOR, str(note_path)])
+    editor = os.environ.get("EDITOR") or os.environ.get("VISUAL")
+
+    if not editor:
+        print(f"No editor set. Open manually: {note_path}")
+        return
+
+    cmd = shlex.split(editor)
+
+    if shutil.which(cmd[0]) is None:
+        print(f"Editor '{cmd[0]}' not found. Open manually: {note_path}")
+        return
+
+    subprocess.run(cmd + [str(note_path)], check=False)
+
     git_commit(f"note({project}): {title}")
 
 
