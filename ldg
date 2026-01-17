@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+
+import csv
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+LDG_ROOT = Path.home() / "personal_ledger"
+PROJECTS_DIR = LDG_ROOT / "projects"
+SESSIONS_DIR = LDG_ROOT / "sessions"
+STATE_FILE = Path.home() / ".ldg_state"
+TODO_FILE = LDG_ROOT / "todo.csv"
+EDITOR = os.environ.get("EDITOR", "vim")
+
+# utils
+
+
+def now():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def git_commit(message: str):
+    subprocess.run(["git", "add", "."], cwd=LDG_ROOT)
+    subprocess.run(["git", "commit", "-m", message], cwd=LDG_ROOT)
+
+
+def ensure_repo():
+    LDG_ROOT.mkdir(exist_ok=True)
+    PROJECTS_DIR.mkdir(exist_ok=True)
+    SESSIONS_DIR.mkdir(exist_ok=True)
+
+    if not TODO_FILE.exists():
+        with open(TODO_FILE, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["id", "project", "content", "due", "status", "created"])
+
+    if not (LDG_ROOT / ".git").exists():
+        subprocess.run(["git", "init"], cwd=LDG_ROOT)
+
+
+def ensure_events_csv(project: str):
+    events = PROJECTS_DIR / project / "events.csv"
+    if not events.exists():
+        with open(events, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["timestamp", "event_type", "ref", "message", "source"])
+
+
+# Available commands
+
+
+def create_project(project: str):
+    path = PROJECTS_DIR / project
+    notes = path / "notes"
+
+    if path.exists():
+        print("ERROR: project already exists")
+        return
+
+    path.mkdir(parents=True)
+    notes.mkdir()
+
+    ensure_events_csv(project)
+    git_commit(f"create(project): {project}")
+    print(f"Created project: {project}")
+
+
+def log_note(project: str, title: str):
+    ensure_events_csv(project)
+
+    date = datetime.now().strftime("%Y-%m-%d")
+    title = title.lower().replace(" ", "-")
+    note_path = PROJECTS_DIR / project / "notes" / f"{date}-{title}.md"
+
+    if note_path.exists():
+        print("ERROR: note already exists")
+        return
+
+    content = f"""
+    # {title}
+
+    Date: {date}, Project: {project}
+
+    ## Context
+
+    ## Content
+
+    """
+
+    note_path.write_text(content)
+
+    with open(PROJECTS_DIR / project / "events.csv", "a", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow([now(), "note", f"notes/{note_path.name}", title, "manual"])
+
+    print(f"Created note: {note_path}")
+    subprocess.run([EDITOR, str(note_path)])
+    git_commit(f"note({project}): {title}")
+
+
+def list_notes(project: str):
+    events = PROJECTS_DIR / project / "events.csv"
+
+    with open(events) as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if row["event_type"] == "note":
+                print(f"[{row['timestamp'][:10]}] {row['message']}")
+
+
+def open_note(project: str, title: str):
+    events = PROJECTS_DIR / project / "events.csv"
+
+    with open(events) as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if row["event_type"] == "note" and row["message"] == title:
+                path = PROJECTS_DIR / project / row["ref"]
+                subprocess.run([EDITOR, str(path)])
+                return
+
+    print("ERROR: note not found")
+
+
+def todo_add(project: str, content: str, due=None):
+    todo = TODO_FILE
+
+    with open(todo, newline="") as f:
+        reader = csv.DictReader(f)
+        ids = [int(row["id"]) for row in reader if row["id"].isdigit()]
+
+    id = max(ids, default=0) + 1
+
+    with open(todo) as f:
+        writter = csv.writer(f)
+        writter.writerow(
+            [id, project, content, due, "open", datetime.now().strftime("%Y-%m-%d")]
+        )
+    print(f"Created to-do:{content}")
+    git_commit(f"Created to-do({content})")
+
+
+def todo_complete(id: int):
+    todo = TODO_FILE
+    rows = []
+
+    with open(todo, newline="") as f:
+        reader = csv.DictReader(f)
+
+        if reader.fieldnames is None:
+            raise RuntimeError("CSV file has no header")
+
+        fieldnames = list(reader.fieldnames)
+
+        for row in reader:
+            if row["id"] == id and row["status"] == "open":
+                row["status"] = "done"
+            rows.append(row)
+
+    with open(todo, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    print(f"You have completed {id}th item")
+
+
+def todo_list(open_only=True, project=None):
+    with open(TODO_FILE) as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            if (not project != None or row["project"] == project) and (
+                not open_only or row["status"] == "open"
+            ):
+                print(f"{row['content']}, due: {row['due']}")
+
+
+def todo_handle(args):
+    opt = args[0]
+    open_only = True
+    due_date = None
+    project_name = None
+    for arg_idx in range(len(args)):
+        if args[arg_idx] == "-d":
+            due_date = args[arg_idx + 1]
+
+        if args[arg_idx] == "-p":
+            project_name = args[arg_idx + 1]
+
+        if args[arg_idx] == "-a":
+            open_only = False
+
+    if opt == "--add":
+        project_name = args[1]
+        content = args[2]
+        due_date = None
+
+        todo_add(project_name, content, due_date)
+    elif opt == "--done":
+        try:
+            id = int(args[1])
+        except TypeError:
+            print("ERROR: ID must be integer")
+            return
+
+        todo_complete(id)
+    elif opt == "--ls":
+        todo_list(open_only, project_name)
+
+
+def start_session(project: str):
+    if STATE_FILE.exists():
+        print("ERROR: session already running")
+        return
+
+    STATE_FILE.write_text(f"{project},{now()}")
+    print(f"Started session: {project}")
+
+
+def end_session():
+    if not STATE_FILE.exists():
+        print("ERROR: no active session")
+        return
+
+    project, start = STATE_FILE.read_text().split(",")
+    start_dt = datetime.fromisoformat(start)
+    end_dt = datetime.now()
+
+    duration = int((end_dt - start_dt).total_seconds() / 60)
+
+    sessions = SESSIONS_DIR / "sessions.csv"
+    if not sessions.exists():
+        with open(sessions, "w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["date", "project", "start", "end", "duration_min"])
+
+    with open(sessions, "a", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                start_dt.date().isoformat(),
+                project,
+                start_dt.strftime("%H:%M"),
+                end_dt.strftime("%H:%M"),
+                duration,
+            ]
+        )
+
+    STATE_FILE.unlink()
+    git_commit(f"session({project}): {duration} min")
+    print(f"Ended session: {project} ({duration} min)")
+
+
+def status():
+    if not STATE_FILE.exists():
+        print("No active session")
+        return
+
+    project, start = STATE_FILE.read_text().split(",")
+    start_dt = datetime.fromisoformat(start)
+    elapsed = int((datetime.now() - start_dt).total_seconds() / 60)
+
+    print(f"ACTIVE: {project}")
+    print(f"Started: {start_dt.strftime('%H:%M')}")
+    print(f"Elapsed: {elapsed} min")
+
+
+def main():
+    ensure_repo()
+
+    if len(sys.argv) < 2:
+        print("Usage: lgd <command> ...")
+        return
+
+    cmd = sys.argv[1]
+
+    try:
+        if cmd == "create":
+            create_project(sys.argv[2])
+
+        elif cmd == "note":
+            log_note(sys.argv[2], " ".join(sys.argv[3:]))
+
+        elif cmd == "notes":
+            list_notes(sys.argv[2])
+
+        elif cmd == "open":
+            open_note(sys.argv[2], " ".join(sys.argv[3:]))
+
+        elif cmd == "start":
+            start_session(sys.argv[2])
+
+        elif cmd == "end":
+            end_session()
+
+        elif cmd == "status":
+            status()
+
+        elif cmd == "todo":
+            todo_handle(sys.argv[2:])
+        else:
+            print("Unknown command")
+
+    except IndexError:
+        print("ERROR: invalid arguments")
+
+
+if __name__ == "__main__":
+    main()
